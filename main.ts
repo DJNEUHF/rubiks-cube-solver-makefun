@@ -79,6 +79,18 @@ function cubieToFacelet(c: Cube): string {
 function twistIdx(c: Cube): number { let t = 0; for (let i = 0; i < 7; i++) t = t * 3 + c.co[i]; return t; }
 function flipIdx(c: Cube): number { let t = 0; for (let i = 0; i < 11; i++) t = t * 2 + c.eo[i]; return t; }
 function sliceMask(c: Cube): number { let m = 0; for (let i = 0; i < 12; i++) if (c.ep[i] >= 8) m |= (1 << i); return m; }
+function binom(n: number, k: number): number { if (k < 0 || k > n || n < 0) return 0; return BINOM[n][k]; }
+function sliceIdxFromMask(mask: number): number {
+  const pos: number[] = []; for (let i = 0; i < 12; i++) if (mask & (1 << i)) pos.push(i);
+  if (pos.length !== 4) return -1;
+  return binom(pos[0], 1) + binom(pos[1], 2) + binom(pos[2], 3) + binom(pos[3], 4);
+}
+function sliceMaskFromIdx(idx: number): number {
+  let rem = idx; const pos: number[] = [];
+  for (let k = 3; k >= 0; k--) { let p = k; while (p < 12 && binom(p + 1, k + 1) <= rem) p++; pos.push(p); rem -= binom(p, k + 1); }
+  pos.sort((a, b) => a - b);
+  let mask = 0; for (const p of pos) mask |= (1 << p); return mask;
+}
 function permIdx(p: number[], n: number): number {
   let idx = 0;
   for (let i = 0; i < n; i++) { let cnt = 0; for (let j = i + 1; j < n; j++) if (p[j] < p[i]) cnt++; idx += cnt * FACT[n - 1 - i]; }
@@ -102,9 +114,10 @@ function decodeFlip(t: number): number[] {
 }
 // Coordinate move tables, generated from the cubie move tables.
 let TWIST_MOVE: number[][] = []; let FLIP_MOVE: number[][] = []; let SLICE_MOVE: number[][] = [];
-let CORNER_MOVE: number[][] = []; let EDGEUD_MOVE: number[][] = [];
+let CORNER_MOVE: number[][] = []; let EDGEUD_MOVE: number[][] = []; let SLICE_IDX_MOVE: number[][] = [];
 let TWIST_PRUN: Int16Array = new Int16Array(0); let FLIP_PRUN: Int16Array = new Int16Array(0);
 let SLICE_PRUN: Int16Array = new Int16Array(0); let CORNER_PRUN: Int16Array = new Int16Array(0); let EDGEUD_PRUN: Int16Array = new Int16Array(0);
+let SLICE_TWIST_PRUN: Int16Array = new Int16Array(0);
 const P2_MOVES = [0, 1, 2, 9, 10, 11, 4, 13, 7, 16];
 function buildPrun(size: number, moveTable: number[][], goal: number): Int16Array {
   const prun = new Int16Array(size).fill(-1); prun[goal] = 0;
@@ -112,6 +125,22 @@ function buildPrun(size: number, moveTable: number[][], goal: number): Int16Arra
   while (head < q.length) {
     const cur = q[head++]; const d = prun[cur];
     for (let m = 0; m < moveTable[cur].length; m++) { const nx = moveTable[cur][m]; if (nx >= 0 && prun[nx] < 0) { prun[nx] = d + 1; q.push(nx); } }
+  }
+  return prun;
+}
+function buildSliceTwistPrun(): Int16Array {
+  const size = 495 * 2187; const prun = new Int16Array(size).fill(-1);
+  const goal = 494 * 2187 + 0; prun[goal] = 0;
+  const q: number[] = [goal]; let head = 0;
+  while (head < q.length) {
+    const cur = q[head++]; const d = prun[cur];
+    const sIdx = Math.floor(cur / 2187); const tIdx = cur % 2187;
+    for (let m = 0; m < 18; m++) {
+      const ns = SLICE_IDX_MOVE[sIdx][m]; const nt = TWIST_MOVE[tIdx][m];
+      if (ns < 0 || nt < 0) continue;
+      const nx = ns * 2187 + nt;
+      if (prun[nx] < 0) { prun[nx] = d + 1; q.push(nx); }
+    }
   }
   return prun;
 }
@@ -130,12 +159,16 @@ function buildTables(): void {
   for (let mask = 0; mask < 4096; mask++) {
     const row: number[] = []; const base = solvedCube();
     base.ep = [0,1,2,3,4,5,6,7,8,9,10,11];
-    // put slice edges (8..11) on the positions whose bits are set, in order
     const slicePos: number[] = []; const otherPos: number[] = [];
     for (let i = 0; i < 12; i++) (mask & (1 << i) ? slicePos : otherPos).push(i);
     if (slicePos.length === 4) { for (let k = 0; k < 4; k++) base.ep[slicePos[k]] = 8 + k; for (let k = 0; k < 8; k++) base.ep[otherPos[k]] = k; }
     for (let m = 0; m < 18; m++) row.push(slicePos.length === 4 ? sliceMask(applyMove(base, m)) : -1);
     SLICE_MOVE.push(row);
+  }
+  for (let idx = 0; idx < 495; idx++) {
+    const row: number[] = []; const mask = sliceMaskFromIdx(idx);
+    for (let m = 0; m < 18; m++) row.push(sliceIdxFromMask(SLICE_MOVE[mask][m]));
+    SLICE_IDX_MOVE.push(row);
   }
   for (let p = 0; p < 40320; p++) {
     const rowC: number[] = []; const rowE: number[] = [];
@@ -148,34 +181,54 @@ function buildTables(): void {
   SLICE_PRUN = buildPrun(4096, SLICE_MOVE, 3840);
   CORNER_PRUN = buildPrun(40320, CORNER_MOVE, 0);
   EDGEUD_PRUN = buildPrun(40320, EDGEUD_MOVE, 0);
+  SLICE_TWIST_PRUN = buildSliceTwistPrun();
+}
+function phase1Heuristic(c: Cube): number {
+  const tw = twistIdx(c); const fl = flipIdx(c); const mask = sliceMask(c); const sIdx = sliceIdxFromMask(mask);
+  let h = Math.max(TWIST_PRUN[tw], FLIP_PRUN[fl], SLICE_PRUN[mask]);
+  if (sIdx >= 0) h = Math.max(h, SLICE_TWIST_PRUN[sIdx * 2187 + tw]);
+  return h;
+}
+function phase2Heuristic(c: Cube): number {
+  return Math.max(CORNER_PRUN[permIdx(c.cp, 8)], EDGEUD_PRUN[permIdx(c.ep.slice(0, 8), 8)]);
 }
 const NODE_LIMIT = 900000;
 let nodesUsed = 0;
 let DEBUG_INFO: { h0: number; p1Bound: number; p1Nodes: number; p1Sols: number; p2H: number; p2Bound: number; p2Nodes: number } = { h0: -1, p1Bound: -1, p1Nodes: 0, p1Sols: 0, p2H: -1, p2Bound: -1, p2Nodes: 0 };
 function oppFace(f: number): number { return (f + 3) % 6; }
 function dfsPhase1(cube: Cube, depth: number, bound: number, prevMove: number, path: number[], out: number[][]): void {
-  if (out.length >= 2 || nodesUsed > NODE_LIMIT) return;
-  const h = Math.max(TWIST_PRUN[twistIdx(cube)], FLIP_PRUN[flipIdx(cube)], SLICE_PRUN[sliceMask(cube)]);
+  if (out.length >= 1 || nodesUsed > NODE_LIMIT) return;
+  const h = phase1Heuristic(cube);
   if (h === 0) { out.push(path.slice()); return; }
   if (depth + h > bound || depth >= bound) return;
+  const cands: { m: number; cube: Cube; h: number }[] = [];
   for (let m = 0; m < 18; m++) {
     const face = FACE_OF_MOVE[m];
     if (prevMove >= 0) { const pf = FACE_OF_MOVE[prevMove]; if (face === pf) continue; if (face === oppFace(pf) && m < prevMove) continue; }
+    const nc = applyMove(cube, m); cands.push({ m, cube: nc, h: phase1Heuristic(nc) });
+  }
+  cands.sort((a, b) => (a.h - b.h) || (a.m - b.m));
+  for (const cand of cands) {
     nodesUsed++;
-    path.push(m); dfsPhase1(applyMove(cube, m), depth + 1, bound, m, path, out); path.pop();
-    if (out.length >= 2 || nodesUsed > NODE_LIMIT) return;
+    path.push(cand.m); dfsPhase1(cand.cube, depth + 1, bound, cand.m, path, out); path.pop();
+    if (out.length >= 1 || nodesUsed > NODE_LIMIT) return;
   }
 }
 function dfsPhase2(cube: Cube, depth: number, bound: number, prevMove: number, path: number[], out: number[][]): void {
   if (out.length >= 1 || nodesUsed > NODE_LIMIT) return;
-  const h = Math.max(CORNER_PRUN[permIdx(cube.cp, 8)], EDGEUD_PRUN[permIdx(cube.ep.slice(0, 8), 8)]);
+  const h = phase2Heuristic(cube);
   if (h === 0) { if (isSolved(cube)) out.push(path.slice()); return; }
   if (depth + h > bound || depth >= bound) return;
+  const cands: { m: number; cube: Cube; h: number }[] = [];
   for (let i = 0; i < P2_MOVES.length; i++) {
     const m = P2_MOVES[i]; const face = FACE_OF_MOVE[m];
     if (prevMove >= 0) { const pf = FACE_OF_MOVE[prevMove]; if (face === pf) continue; if (face === oppFace(pf) && m < prevMove) continue; }
+    const nc = applyMove(cube, m); cands.push({ m, cube: nc, h: phase2Heuristic(nc) });
+  }
+  cands.sort((a, b) => (a.h - b.h) || (a.m - b.m));
+  for (const cand of cands) {
     nodesUsed++;
-    path.push(m); dfsPhase2(applyMove(cube, m), depth + 1, bound, m, path, out); path.pop();
+    path.push(cand.m); dfsPhase2(cand.cube, depth + 1, bound, cand.m, path, out); path.pop();
     if (out.length >= 1 || nodesUsed > NODE_LIMIT) return;
   }
 }
@@ -192,7 +245,7 @@ function simplify(moves: number[]): number[] {
 }
 function solveCube(start: Cube): string {
   buildTables();
-  const h0 = Math.max(TWIST_PRUN[twistIdx(start)], FLIP_PRUN[flipIdx(start)], SLICE_PRUN[sliceMask(start)]);
+  const h0 = phase1Heuristic(start);
   DEBUG_INFO = { h0, p1Bound: -1, p1Nodes: 0, p1Sols: 0, p2H: -1, p2Bound: -1, p2Nodes: 0 };
   let best: number[] | null = null;
   for (let bound = h0; bound <= 13; bound++) {
@@ -201,7 +254,7 @@ function solveCube(start: Cube): string {
     if (!sols.length) continue;
     for (const p1 of sols) {
       const mid = applyMoveString(start, p1.map((m) => MOVE_NAMES[m]).join(" "));
-      const h2 = Math.max(CORNER_PRUN[permIdx(mid.cp, 8)], EDGEUD_PRUN[permIdx(mid.ep.slice(0, 8), 8)]);
+      const h2 = phase2Heuristic(mid);
       DEBUG_INFO.p2H = h2;
       for (let b2 = h2; b2 <= 18; b2++) {
         const sols2: number[][] = []; nodesUsed = 0; dfsPhase2(mid, 0, b2, -1, [], sols2);
@@ -255,10 +308,10 @@ function runSelftest(): void {
   for (const sc of scrambles) {
     const scrambled = applyMoveString(solvedCube(), sc);
     check("inverse solves " + sc, isSolved(applyMoveString(scrambled, invertMoveString(sc))));
-    const facelets = cubieToFacelet(scrambled);
-    console.log("prun twist=" + TWIST_PRUN[twistIdx(scrambled)] + " flip=" + FLIP_PRUN[flipIdx(scrambled)] + " slice=" + SLICE_PRUN[sliceMask(scrambled)] + " corner=" + CORNER_PRUN[permIdx(scrambled.cp, 8)] + " edgeUD=" + EDGEUD_PRUN[permIdx(scrambled.ep.slice(0, 8), 8)]);
-    check("roundtrip " + sc, cubieToFacelet(faceletToCubie(facelets)) === facelets);
-    const sol = solveFacelet(facelets);
+    const sIdx = sliceIdxFromMask(sliceMask(scrambled));
+    console.log("prun twist=" + TWIST_PRUN[twistIdx(scrambled)] + " flip=" + FLIP_PRUN[flipIdx(scrambled)] + " slice=" + SLICE_PRUN[sliceMask(scrambled)] + " sliceTwist=" + (sIdx >= 0 ? SLICE_TWIST_PRUN[sIdx * 2187 + twistIdx(scrambled)] : -1) + " corner=" + CORNER_PRUN[permIdx(scrambled.cp, 8)] + " edgeUD=" + EDGEUD_PRUN[permIdx(scrambled.ep.slice(0, 8), 8)]);
+    check("roundtrip " + sc, cubieToFacelet(faceletToCubie(cubieToFacelet(scrambled))) === cubieToFacelet(scrambled));
+    const sol = solveFacelet(cubieToFacelet(scrambled));
     console.log("debug " + JSON.stringify(DEBUG_INFO));
     const solved = isSolved(applyMoveString(scrambled, sol));
     console.log("scramble: " + sc + " -> solution (" + (sol ? sol.split(/\s+/).length : 0) + " moves): " + sol);
