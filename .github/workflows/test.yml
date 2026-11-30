@@ -1,0 +1,25 @@
+name: test
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --version
+      - run: node main.ts selftest
+      - name: I/O smoke test (solved cube)
+        run: |
+          mkdir -p /tmp/in/1 /tmp/out
+          printf '%s' 'UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB' > /tmp/in/1/cube.txt
+          node main.ts /tmp/in /tmp/out
+          echo '--- solution.txt ---'
+          cat /tmp/out/1/solution.txt
+          echo '--- end ---'
