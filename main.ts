@@ -41,6 +41,9 @@ function applyMoveString(c: Cube, s: string): Cube {
   for (const tok of s.trim().split(/\s+/).filter(Boolean)) out = applyMove(out, moveIndex(tok));
   return out;
 }
+function invertMoveString(s: string): string {
+  return s.trim().split(/\s+/).filter(Boolean).reverse().map((tok) => tok.endsWith("'") ? tok.slice(0, -1) : tok.endsWith("2") ? tok : tok + "'").join(" ");
+}
 function isSolved(c: Cube): boolean {
   for (let i = 0; i < 8; i++) if (c.cp[i] !== i || c.co[i] !== 0) return false;
   for (let i = 0; i < 12; i++) if (c.ep[i] !== i || c.eo[i] !== 0) return false;
@@ -148,6 +151,7 @@ function buildTables(): void {
 }
 const NODE_LIMIT = 900000;
 let nodesUsed = 0;
+let DEBUG_INFO: { h0: number; p1Bound: number; p1Nodes: number; p1Sols: number; p2H: number; p2Bound: number; p2Nodes: number } = { h0: -1, p1Bound: -1, p1Nodes: 0, p1Sols: 0, p2H: -1, p2Bound: -1, p2Nodes: 0 };
 function oppFace(f: number): number { return (f + 3) % 6; }
 function dfsPhase1(cube: Cube, depth: number, bound: number, prevMove: number, path: number[], out: number[][]): void {
   if (out.length >= 2 || nodesUsed > NODE_LIMIT) return;
@@ -189,15 +193,19 @@ function simplify(moves: number[]): number[] {
 function solveCube(start: Cube): string {
   buildTables();
   const h0 = Math.max(TWIST_PRUN[twistIdx(start)], FLIP_PRUN[flipIdx(start)], SLICE_PRUN[sliceMask(start)]);
+  DEBUG_INFO = { h0, p1Bound: -1, p1Nodes: 0, p1Sols: 0, p2H: -1, p2Bound: -1, p2Nodes: 0 };
   let best: number[] | null = null;
   for (let bound = h0; bound <= 13; bound++) {
     const sols: number[][] = []; nodesUsed = 0; dfsPhase1(start, 0, bound, -1, [], sols);
+    DEBUG_INFO.p1Bound = bound; DEBUG_INFO.p1Nodes = nodesUsed; DEBUG_INFO.p1Sols = sols.length;
     if (!sols.length) continue;
     for (const p1 of sols) {
       const mid = applyMoveString(start, p1.map((m) => MOVE_NAMES[m]).join(" "));
       const h2 = Math.max(CORNER_PRUN[permIdx(mid.cp, 8)], EDGEUD_PRUN[permIdx(mid.ep.slice(0, 8), 8)]);
+      DEBUG_INFO.p2H = h2;
       for (let b2 = h2; b2 <= 18; b2++) {
         const sols2: number[][] = []; nodesUsed = 0; dfsPhase2(mid, 0, b2, -1, [], sols2);
+        DEBUG_INFO.p2Bound = b2; DEBUG_INFO.p2Nodes = nodesUsed;
         if (sols2.length) { const total = simplify(p1.concat(sols2[0])); if (!best || total.length < best.length) best = total; break; }
       }
     }
@@ -246,9 +254,12 @@ function runSelftest(): void {
   const scrambles = ["R U R' U'", "F R U' R' U' F'", "R U2 B' D L F2 R' U D2 B L2 F' R2 U' B D' F"];
   for (const sc of scrambles) {
     const scrambled = applyMoveString(solvedCube(), sc);
+    check("inverse solves " + sc, isSolved(applyMoveString(scrambled, invertMoveString(sc))));
     const facelets = cubieToFacelet(scrambled);
+    console.log("prun twist=" + TWIST_PRUN[twistIdx(scrambled)] + " flip=" + FLIP_PRUN[flipIdx(scrambled)] + " slice=" + SLICE_PRUN[sliceMask(scrambled)] + " corner=" + CORNER_PRUN[permIdx(scrambled.cp, 8)] + " edgeUD=" + EDGEUD_PRUN[permIdx(scrambled.ep.slice(0, 8), 8)]);
     check("roundtrip " + sc, cubieToFacelet(faceletToCubie(facelets)) === facelets);
     const sol = solveFacelet(facelets);
+    console.log("debug " + JSON.stringify(DEBUG_INFO));
     const solved = isSolved(applyMoveString(scrambled, sol));
     console.log("scramble: " + sc + " -> solution (" + (sol ? sol.split(/\s+/).length : 0) + " moves): " + sol);
     check("solves " + sc, sol.length > 0 && solved);
