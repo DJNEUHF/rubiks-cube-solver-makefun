@@ -1,0 +1,2 @@
+This solver is a TypeScript port of min2phase (Chen Shuang, https://github.com/cs0x7f/min2phase), licensed GPL-3.0. See LICENSE.
+The min2phase Java reference was used to verify the port (identical practice-set solutions).
