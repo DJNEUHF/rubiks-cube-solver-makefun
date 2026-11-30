@@ -68,7 +68,7 @@ function faceletToCubie(s: string): Cube {
   return { cp, co, ep, eo };
 }
 function cubieToFacelet(c: Cube): string {
-  const f: string[] = new Array(54).fill("?");
+  const f: string[] = SOLVED_FACELETS.split("");
   for (let i = 0; i < 8; i++) for (let k = 0; k < 3; k++) f[CORNER_FACELET[i][(k + c.co[i]) % 3]] = CORNER_COLOR[c.cp[i]][k];
   for (let i = 0; i < 12; i++) for (let k = 0; k < 2; k++) f[EDGE_FACELET[i][(k + c.eo[i]) % 2]] = EDGE_COLOR[c.ep[i]][k];
   return f.join("");
